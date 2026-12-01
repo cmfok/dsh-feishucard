@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const root = dirname(fileURLToPath(import.meta.url))
-const src = readFileSync(join(root, 'index.js'), 'utf8')
+const src = readFileSync(join(root, 'lib', 'command-route.mjs'), 'utf8') // modular split: the /model domain lives in lib/command-route.mjs
 
 let pass = 0
 let fail = 0

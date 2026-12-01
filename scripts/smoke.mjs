@@ -7398,7 +7398,7 @@ const lastSentText = () => {
   return m && m.content && m.content[0] ? String(m.content[0].text) : ''
 }
 
-console.log('85) ★ 互认·入站：@ 占位符还原 + 明细只进会话不进卡片 + 发送方标注（roster 认名，V1 对象形态 id）')
+console.log('85) ★ 互认·入站：@ 占位符还原 + 明细只进会话不进卡片 + 权限模式关时不注入飞书身份')
 if (smokeWants('85')) {
   writeRoster({
     bots: [{ name: '员工B', app_id: 'cli_briend', union_id: 'on_bot_b', views: { cli_briend: 'ou_empb_85' } }],
@@ -7420,15 +7420,47 @@ if (smokeWants('85')) {
   ok(sent85.includes('@员工B'), '★ 占位符 @_user_2 还原成 @员工B（旧实现原样把占位符送进会话）')
   ok(!sent85.includes('@_user_1') && !sent85.includes('@_user_2'),
     '★ 会话里一个字节的 @_user_N 都不残留（否则 agent 永远不知道对方是谁）')
-  ok(sent85.includes('@员工B(bot id=ou_empb_85)'),
-    '★ 明细行带 kind=bot + id（对象形态 id 也能解析出 open_id）')
-  ok(sent85.includes('【发送方】kind=user name=示例用户 open_id=ou_human_85'),
-    '★ 发送方标注：roster 按 union_id 认出人名（identityGuard 关时也不再贴裸 ou）')
+  // 🔴 2026-11-21 新口径（权限模式未开启时，不向 agent 注入飞书身份信息）：
+  //   **关闸＝不认人 ⇒ 一个飞书身份都不许进上下文**。
+  ok(sent85.includes('【本条 @ 的对象】') && sent85.includes('@员工B(bot)') && !sent85.includes('(bot id='),
+    '★★ 关闸：@ 明细只留名字＋类型，不带 id（旧实现必带 id=ou_empb_85）')
+  ok(!sent85.includes('ou_empb_85') && !sent85.includes('ou_human_85'),
+    '★★ 关闸：会话文本里**一个飞书 open_id 都没有**（roster 认得出名字也照样不给）')
+  ok(!sent85.includes('【发送方】') && !sent85.includes('open_id=') && !sent85.includes('union_id='),
+    '★★ 关闸：【发送方】整行不生成 —— 连 `name=用户` 这种零信息量的噪声行一起消失')
+  ok(sent85.includes('[飞书消息] '),
+    '★★ 关闸：发送方前缀降级成 [飞书消息]（不按 roster 猜名字）')
   const cards85 = JSON.stringify(schemaCards(mark))
   ok(schemaCards(mark).length >= 1 && cards85.includes('回合正文-85'), '（前提）群里 @ 本 bot 照常成卡')
   ok(!cards85.includes('【本条 @ 的对象】') && !cards85.includes('【发送方】'),
     '★★ 明细**只进会话、绝不进卡片**（守 B3/B4 用例 61/57 的口径）')
   ok(!cards85.includes('ou_empb_85') && !cards85.includes('ou_human_85'), '★★ id 不外泄到卡片（R10 隐私）')
+
+  // 🔴 反证的另一半（2026-11-21）：**开闸＝身份体系在跑 ⇒ 明细照旧带完整身份**。
+  //   关闸不注入不是"把功能删了"，是"权限模式没开时不该白给"——两条同一批钉住，
+  //   否则将来谁把判据写反（恒关或恒开）都只剩半张网。
+  const CFG85 = join(process.env.FS_CONFIG_DIR, 'feishu.config.json')
+  const cfg85Before = readFileSync(CFG85, 'utf8')
+  const guard85 = (on) => {
+    const cfg = JSON.parse(readFileSync(CFG85, 'utf8'))
+    if (on) cfg.bots[0].identityGuard = true
+    else delete cfg.bots[0].identityGuard
+    writeFileSync(CFG85, JSON.stringify(cfg, null, 2))
+  }
+  guard85(true)
+  await settle(2)
+  const mark85on = sentCards.length
+  feedGroup85(GROUP85, 'om_group85_guard_on', '@_user_1 开闸复验-85G', [MENTION_SELF85, MENTION_B85])
+  await settle(4)
+  const sent85G = lastSentText()
+  ok(sent85G.includes('【发送方】kind=user name=示例用户 open_id=ou_human_85 union_id=on_cm'),
+    '★★ 开闸：明细带**完整**身份，且 roster 按 union_id 认出人名（关闸那三条的反证）')
+  ok(sent85G.includes('@员工B(bot id=ou_empb_85)'),
+    '★★ 开闸：@ 明细也带 id（对象形态 id 也能解析出 open_id）')
+  const cards85G = JSON.stringify(schemaCards(mark85on))
+  ok(schemaCards(mark85on).length >= 1, '（前提）开闸这条照常成卡（不是靠没发卡蒙过上面两条）')
+  ok(!cards85G.includes('【发送方】') && !cards85G.includes('ou_human_85') && !cards85G.includes('ou_empb_85'),
+    '★★ 开闸也不许把明细漏进卡片（会话/卡片两层边界一字未动）')
 
   // 🔴 防回归（2026-10-05 中台 #25，HOME#DSH 真机实证）：真实 open_id 是 `ou_` + 32 位 hex，
   //   老写法截成 12 位 ⇒ agent 拿去调 contact API 必报 99992351 invalid id，身份反查整条断掉。
@@ -7456,6 +7488,12 @@ if (smokeWants('85')) {
   ok(schemaCards(mark85L).length >= 1, '（前提）长 id 这条也照常成卡（不是靠没发卡蒙过下面两条）')
   ok(!cards85L.includes(LONG_OPEN85) && !cards85L.includes(LONG_MENT85) && !cards85L.includes(LONG_UNION85),
     '★★ 完整 id 绝不进卡片 —— 截断只允许出现在卡片与日志那一侧（R10/B3/B4 未松动）')
+
+  // 收尾：把权限模式还原成默认关（后面的用例都按开箱形态跑，别留状态给它们）
+  writeFileSync(CFG85, cfg85Before)
+  await settle(2)
+  ok(!JSON.parse(readFileSync(CFG85, 'utf8')).bots[0].identityGuard,
+    '（收尾）权限模式已还原成默认关')
 }
 
 console.log('86) ★ 互认·入站兼容：mentions[].id 字符串老形态（部分客户端只给 key+id 字符串）')
@@ -7477,8 +7515,8 @@ if (smokeWants('86')) {
   const sent86 = lastSentText()
   ok(sent86.includes('@老格式同事') && !sent86.includes('@_user_2'),
     '★ 字符串形态 id 的 mention 同样还原成 @姓名（兼容部分客户端只给 key+id 字符串）')
-  ok(sent86.includes('老格式同事(bot id=ou_old_style_86') || sent86.includes('老格式同事(user id=ou_old_style_86'),
-    '★ 字符串形态 id 的明细行也带**完整** id（与对象形态同一套渲染，不分叉）')
+  ok(!sent86.includes('ou_old_style_86'),
+    '★ 关闸：字符串形态 id 的明细同样**不带 id**（与对象形态同一套渲染，不分叉；旧实现必带 id=ou_old_style_86）')
 }
 
 console.log('87) ★ 互认·出站 @：roster 命中 ⇒ 真 <at>；查无此名 ⇒ 保留原文+声明；重名歧义 ⇒ 绝不硬 @')
@@ -7858,14 +7896,15 @@ if (smokeWants('92')) {
   ])
   ok(out92 && out92.ok === true, '（前提）点击把审批单答回去了：' + JSON.stringify(out92 && out92.choice))
   // 🔴 第八轮门槛 M1（口径分两侧，别记成"一律截断"）：
-  //   · **回给 agent** 的 `clicker` ⇒ 完整 open_id。半截 id 拿去通讯录反查必然 99992351，
-  //     和第八轮把 `senderLabelFooter`/`mentionFooter` 改成给完整 id 是同一个理由。
+  //   · **回给 agent** 的 `clicker`：0.8.43 起**只在权限模式开着时**带完整 open_id；
+  //     关着闸只给名字（2026-11-21 约定：没开权限模式时不向 agent 注入身份 id）——
+  //     反证：删掉 `clickerTagFor` 里 `full && !identityGuardOn(bot)` 那道判据，本两条立刻红。
   //   · **卡面/日志**（`dismissApprovalCard` 追加文本、`card action operator:` 留痕）⇒ 仍截断。
-  //   夹具 id 'ou_human_85' 的前 8 位是 'ou_human' ⇒ 断言写全量即同时钉住"没退回截断"。
-  ok(out92 && out92.clicker === '[点击者 示例用户|ou_human_85]',
-    '★ 点击者随结果回到 agent，且带**完整** id（roster 认名 + 可反查；旧实现这里给的是半截 ou_human）')
-  ok(out92 && String(out92.detail).includes('[点击者 示例用户|ou_human_85]'),
-    '★★ detail 里也带上完整点击者（agent 读文本就能看到，不必猜是谁点的）')
+  //   下面两条断言跑在**默认关**状态下（夹具不外泄），所以期望是「只有名字、没有 `|id`」。
+  ok(out92 && out92.clicker === '[点击者 示例用户]',
+    '★ 关闸：点击者随结果回到 agent，但**不带 id**（roster 认得出名字也只给名字）')
+  ok(out92 && String(out92.detail).includes('[点击者 示例用户]'),
+    '★★ 关闸：detail 里同样只有名字（agent 读文本知道是谁点的，但拿不到反查键）')
   {
     // 完整 id 只进工具结果，**不许爬上卡片**（B3 隐私：会话可见文本保持截断口径）。
     // 回执卡的文案按**线上那份**取（`formResultCardPayload` 有 `originalElements` 时写
@@ -7907,8 +7946,8 @@ if (smokeWants('92')) {
         pending92b,
         new Promise((r) => setTimeout(() => r({ ok: false, timeout: true }), 5000)),
       ])
-      ok(out92b && out92b.clicker === '[点击者 示例用户|on_cm]',
-        '★★★ 只带 union 时回到 agent 的那份同样是 union（反查仍有稳定键，绝不出现空 id）')
+      ok(out92b && out92b.clicker === '[点击者 示例用户]',
+        '★★★ 关闸：只带 union 时回到 agent 的那份同样不带 id（绝不出现空 `|` 尾巴）')
     } else ok(false, '（前提）第二张审批单卡发出且按钮带 fs_form')
   }
 }
@@ -8298,8 +8337,8 @@ if (smokeWants('97')) {
       name: '应用形态bot', mentioned_type: 'app',
     }])
   await settle(4)
-  ok(agent.sent.length === mark97B + 1 && lastSentText().includes('应用形态bot(bot id=ou_app_97'),
-    '★★ mentioned_type=app 的明细写 kind=bot（与「bot」同一套判据，不再一处认一处不认）')
+  ok(agent.sent.length === mark97B + 1 && lastSentText().includes('应用形态bot(bot)'),
+    '★★ mentioned_type=app 的明细写 kind=bot（与「bot」同一套判据，不再一处认一处不认；关闸不带 id）')
   liveAgents.length = 0
 }
 
@@ -9435,7 +9474,16 @@ console.log('105) ★🔴 互动卡必须声明 update_multi（源码字面量�
 if (smokeWants('105')) {
     // 105a 源码级守护：全库任何一张卡的 config 都必须带 update_multi —— 漏掉＝飞书按「非共享卡片」渲染，
     //   更新只对触发端可见，其他端（或同端稍后重绘）拿到的仍是旧卡面。这条判据不靠运行时，防以后新增卡片再漏。
-    const idx105 = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+    // Scan index.js together with all split lib/*.mjs modules so card config literals
+    // moved into lib/ stay guarded by this source-level update_multi check.
+    const libDir105 = new URL('../lib/', import.meta.url)
+    const libFiles105 = existsSync(libDir105)
+      ? readdirSync(libDir105).filter((f) => f.endsWith('.mjs')).sort()
+      : []
+    const idx105 = [
+      readFileSync(new URL('../index.js', import.meta.url), 'utf8'),
+      ...libFiles105.map((f) => readFileSync(new URL('../lib/' + f, import.meta.url), 'utf8')),
+    ].join('\n')
     // 🔴 第二十二轮门槛 MEDIUM#2（核对为真）：旧写法逐行扫 ⇒ 只认单行 `config:` 字面量，
     //   多行写法被静默跳过＝假绿灯。改为把全文换行归一后整体扫（命中报内容而非行号）。
     // 🔴 同轮 审查项：判据要钉**值** `update_multi: true`，不是键名 —— `update_multi: false`
@@ -10537,19 +10585,24 @@ if (smokeWants('115')) {
   // 🔴 第四十轮门槛 审查项（核对为真）：下面两钉全从 globalThis.__fsCardRelay 取值——全局一旦
   //   改名/消失，`(globalThis.__fsCardRelay || [])` 得空数组 ⇒ relay84=false、首钉**照样绿**，
   //   判定无声退化成恒真。先钉"队列全局在位且是数组"，改名漂移当场变红而不是装过。
-  ok(relayTok84 === '' || Array.isArray(globalThis.__fsCardRelay),
-    '★★ 中台#62 判据前提：接力队列全局 __fsCardRelay 在位（改名/摘除＝本退路钉当场红，不许无声退化）')
-  const relay84 = (globalThis.__fsCardRelay || []).some((it) =>
-    String((it && it.card && it.card.token) || '').slice(-8) === relayTok84 && relayTok84 !== '')
-  ok(relayTok84 !== '' && !relay84, '★★ 中台#62：用例 84 的托孤卡收尾已落终态（不悬在接力队列里）'
-    + (relayTok84 === '' ? '｜前提没拿到 token ⇒ 本条如实变红不装过' : ''))
-  const dl84 = consoleLines.filter((l) => l.indexOf('relayed card push delivered') >= 0
-    && relayTok84 !== '' && l.indexOf('card=' + relayTok84) >= 0).length
-  const dr84 = consoleLines.filter((l) => l.indexOf('relayed card push dropped') >= 0
-    && relayTok84 !== '' && l.indexOf('card=' + relayTok84) >= 0).length
-  ok(relayTok84 === '' || dl84 + dr84 <= 1,
-    '★★ 中台#62：这张卡的补送痕/丢弃痕至多一条（互斥，实得 delivered=' + dl84 + ' dropped=' + dr84 + '）'
-    + (relayTok84 === '' ? '｜84 前提已红（没拿到 token），本条不级联误伤' : ''))
+  // These pins read the token that only block 84 produces. Under
+  // --only/--quick subsets that skip 84 they would be permanently red (the
+  // "前提没拿到 token" honest-red), so gate them on 84 actually being selected.
+  if (SMOKE_WANT_ALL || smokeWants('84')) {
+    ok(relayTok84 === '' || Array.isArray(globalThis.__fsCardRelay),
+      '★★ 中台#62 判据前提：接力队列全局 __fsCardRelay 在位（改名/摘除＝本退路钉当场红，不许无声退化）')
+    const relay84 = (globalThis.__fsCardRelay || []).some((it) =>
+      String((it && it.card && it.card.token) || '').slice(-8) === relayTok84 && relayTok84 !== '')
+    ok(relayTok84 !== '' && !relay84, '★★ 中台#62：用例 84 的托孤卡收尾已落终态（不悬在接力队列里）'
+      + (relayTok84 === '' ? '｜前提没拿到 token ⇒ 本条如实变红不装过' : ''))
+    const dl84 = consoleLines.filter((l) => l.indexOf('relayed card push delivered') >= 0
+      && relayTok84 !== '' && l.indexOf('card=' + relayTok84) >= 0).length
+    const dr84 = consoleLines.filter((l) => l.indexOf('relayed card push dropped') >= 0
+      && relayTok84 !== '' && l.indexOf('card=' + relayTok84) >= 0).length
+    ok(relayTok84 === '' || dl84 + dr84 <= 1,
+      '★★ 中台#62：这张卡的补送痕/丢弃痕至多一条（互斥，实得 delivered=' + dl84 + ' dropped=' + dr84 + '）'
+      + (relayTok84 === '' ? '｜84 前提已红（没拿到 token），本条不级联误伤' : ''))
+  }
 }
 
 console.log('N1)  date anchor: first turn of a chat carries it, same-day second does not')
@@ -10851,7 +10904,8 @@ console.log('N4)  发送闸量尺的 fail-closed：量不出来的帧不许当�
   const circN4 = { elements: [] }
   circN4.self = circN4
   ok(measurePayloadBytes(circN4).ok === false, '★ 循环引用载荷：同判 ok=false')
-  const srcN4 = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  // syncCard now lives in lib/card-send.mjs (re-exported via index.js).
+  const srcN4 = readFileSync(new URL('../lib/card-send.mjs', import.meta.url), 'utf8')
   ok(srcN4.includes('const guard = measurePayloadBytes(payload)')
       && srcN4.includes('if (!guard.ok) {')
       && srcN4.includes('本帧不推送（fail-closed）'),
@@ -10877,6 +10931,9 @@ console.log('N3)  preset 工具挂载重建：单次熔断（同一条聊天最�
   }
   const linesFrom771 = (from) => consoleLines.slice(from).map(String)
   const count771 = (lines, needle) => lines.filter((l) => l.includes(needle)).length
+  // Exact business-phrase matcher covering all 5 preset-remount probe/rebuild log lines in lib/session-state.mjs
+  const REMOUNT_LOG_RE = /^\[fs\] (?:preset tools (?:probe failed|still missing on|missing on)|rebuilt session |rebuild failed)/
+  const countRemount771 = (lines) => lines.filter((l) => REMOUNT_LOG_RE.test(l)).length
   // 🔴 每条入站都要「本轮有回复」，而且**必须在 send 里喂**（不是喂在 feedInbound 之前）——
   //   夹具的正规形态是用例自己覆写 `agent.send`，在桥把消息交给 agent 的那一刻才 push 事件
   //   （见用例 7/8 的 `agent.send = function …`），再用递增 seq 避开游标。不喂 ⇒ 本轮空回复
@@ -10907,8 +10964,8 @@ console.log('N3)  preset 工具挂载重建：单次熔断（同一条聊天最�
     ok(Boolean(baseEntry && baseEntry.id), '（前提） 独立 chat 的会话已建立并落盘')
     ok(count771(linesFrom771(mark771), ' preset tools missing') === 0
       && count771(linesFrom771(mark771), ' rebuilt session') === 0,
-      '★③ 阴性对照：tools.get 返回可见 ⇒ 不判缺失、不重建（实得  行数='
-      + count771(linesFrom771(mark771), ' ') + '）')
+      '★③ 阴性对照：tools.get 返回可见 ⇒ 不判缺失、不重建（实得挂载丢失/重建日志行数='
+      + countRemount771(linesFrom771(mark771)) + '）')
     const beforeId771 = baseEntry && baseEntry.id
 
     // ① read 不可见 ⇒ 恰好重建一次
@@ -10960,11 +11017,11 @@ console.log('N3)  preset 工具挂载重建：单次熔断（同一条聊天最�
     // ③ 还原可见 ⇒ 既不重建也不打熔断日志（证明拦住它的是可见性、不是熔断）
     toolVisibility = () => ({ name: 'read' })
     mark771 = consoleLines.length
-    feedInbound('om_771_e', ' 工具恢复可见（不该有任何  日志）', { chatId: CHAT771 })
+    feedInbound('om_771_e', ' 工具恢复可见（不该有任何挂载丢失/重建日志）', { chatId: CHAT771 })
     await settle(2)
-    ok(count771(linesFrom771(mark771), ' ') === 0,
-      '★★③ 阴性对照（收口）：tools.get 正常返回 ⇒ 零  日志（实得 '
-      + count771(linesFrom771(mark771), ' ') + ' 条）')
+    ok(countRemount771(linesFrom771(mark771)) === 0,
+      '★★③ 阴性对照（收口）：tools.get 正常返回 ⇒ 零挂载丢失/重建日志（实得 '
+      + countRemount771(linesFrom771(mark771)) + ' 条）')
   } finally {
     toolVisibility = () => ({ name: 'read' })
     agent.send = realSend771
@@ -10998,6 +11055,8 @@ console.log('N4) 0.8.16 修法 1/2/3/4/5 检查点：挂载丢失判定三条新
   }
   const linesN4 = (from) => consoleLines.slice(from).map(String)
   const cntN4 = (lines, needle) => lines.filter((l) => l.includes(needle)).length
+  const REMOUNT_LOG_N4_RE = /^\[fs\] (?:preset tools (?:probe failed|still missing on|missing on)|rebuilt session |rebuild failed)/
+  const cntRemountN4 = (lines) => lines.filter((l) => REMOUNT_LOG_N4_RE.test(l)).length
   const writeCfgN4 = (extra) => writeFileSync(join(process.env.FS_CONFIG_DIR, 'feishu.config.json'),
     JSON.stringify({ bots: [Object.assign({
       name: 'smoke', workspace: WORKSPACE, appId: APP_ID, appSecret: APP_SECRET,
@@ -11029,8 +11088,8 @@ console.log('N4) 0.8.16 修法 1/2/3/4/5 检查点：挂载丢失判定三条新
       && !l.includes('session=-')),
       '★ 修法3：挂载**成功**日志带上具体 sessionId（失败侧与成功侧将来能对上；实得 '
       + JSON.stringify(String(linesN4(markN4).find((l) => l.includes('preset mounted')) || '').slice(-70)) + '）')
-    ok(cntN4(linesN4(markN4), ' ') === 0,
-      '★ ①阴性对照：声明的工具都可见 ⇒ 零  日志（实得 ' + cntN4(linesN4(markN4), ' ') + ' 条）')
+    ok(cntRemountN4(linesN4(markN4)) === 0,
+      '★ ①阴性对照：声明的工具都可见 ⇒ 零挂载丢失/重建日志（实得 ' + cntRemountN4(linesN4(markN4)) + ' 条）')
     // 修法4 靶子：先把这条会话挪到「其它工作区」，重建后必须还在那个目录
     agent.session.header.cwd = OTHER_WORKSPACE
     markN4 = consoleLines.length
@@ -11417,6 +11476,177 @@ if (smokeWants('120')) {
   await drain()
   ok(cloneLine('card action event received') === afterSecond + 1,
     '★ 换一个 event_id 的点击照常执行（去重没吞真实操作）')
+}
+
+// ---- Deploy-config error class: plain-language card, forced admin ALERT,
+// no self-heal rebuild. Blocks 121-123 are self-contained: each block sets the
+// identity fixtures it needs and restores them on exit (same discipline as the
+// error-visibility series above), so --only subsets stay truthful.
+
+console.log('121) ★🔴 部署配置错误归类：四个命中串 ⇒ 卡面只给人话「机器人配置有误（提示词/预设），已通知管理员」，原始报文零上卡（关闸＝未接身份基座，直接给人话）')
+if (smokeWants('121')) {
+  const DEPLOY_ZH_4030 = '机器人配置有误（提示词/预设），已通知管理员'
+  const cfgTextPrev121 = readFileSync(CFG_PATH216, 'utf8')
+  {
+    const cfg = JSON.parse(readFileSync(CFG_PATH216, 'utf8'))
+    cfg.bots[0].identityGuard = false
+    writeFileSync(CFG_PATH216, JSON.stringify(cfg, null, 2))
+  }
+  await settle(2)
+  // Four quoted hit phrases; leak tokens are distinctive substrings
+  // that must never surface on a card.
+  const HITS_4030 = [
+    "Unknown prompt variable: 'report_date'",
+    'Malformed prompt variable: "report_date" (unterminated)',
+    'agent-preset/not-found: preset "soccer-pundit" not found',
+    'Unknown agent preset: "soccer-pundit-v2"',
+  ]
+  const LEAK_4030 = ['report_date', 'unterminated', 'soccer-pundit']
+  let seq121 = 500000
+  let cur4030 = ''
+  agent.whenIdle = async () => { await new Promise((r) => setTimeout(r, 80)) }
+  agent.send = function (message) {
+    this.sent.push(message)
+    const failure = { message: cur4030, code: 'BAD_REQUEST', status: 400 }
+    agentEvents.push(
+      { type: 'user/message', seq: seq121, data: { content: [{ type: 'text', text: String(message.content[0].text) }], source: { kind: 'user' } } },
+      { type: 'assistant/attempt', seq: seq121 + 1, data: { turn: 121, step: 1, stream: [{ type: 'chunk', chunk: { type: 'finish', reason: { kind: 'error', failure } } }] } },
+      { type: 'turn/end', seq: seq121 + 2, data: { turn: 121, reason: { kind: 'error', error: failure } } },
+    )
+    seq121 += 10
+  }
+  for (let i = 0; i < HITS_4030.length; i++) {
+    cur4030 = HITS_4030[i]
+    const mark = sentCards.length
+    feedInbound('om_4030_' + i, '部署配置错误分类测试' + i)
+    await settle(4)
+    const body = JSON.stringify(cardsSince(mark))
+    ok(createsSince(mark).length === 1,
+      '[' + i + '] ' + '只 1 张卡（配置错误不重建会话；实际 ' + createsSince(mark).length + '）')
+    ok(body.includes(DEPLOY_ZH_4030),
+      '[' + i + '] ★ 卡面人话「机器人配置有误（提示词/预设），已通知管理员」（不再「原因未归类」）')
+    ok(LEAK_4030.every((t) => !body.includes(t)),
+      '[' + i + '] ★ 原始报文零上卡（泄漏项 ' + JSON.stringify(LEAK_4030.filter((t) => body.includes(t))) + '）')
+    ok(statusShows(body, '失败'), '[' + i + '] 失败回合状态栏写「失败」')
+  }
+  writeFileSync(CFG_PATH216, cfgTextPrev121)
+  await settle(2)
+}
+
+console.log('122) ★🔴 部署配置错误告警：任意档位真发 systemError ALERT（恰一行、原文只进日志）；接了基座后 L3+ 见人话、L1/L2 统一话术')
+if (smokeWants('122')) {
+  const DEPLOY_ZH_4030 = '机器人配置有误（提示词/预设），已通知管理员'
+  const UNIFIED_4030 = '目前服务不可用，请联系管理员'
+  const cfgTextPrev122 = readFileSync(CFG_PATH216, 'utf8')
+  const prevMap122 = process.env.MAILBOX_IDENTITY_MAP
+  const prevJobs122 = process.env.MAILBOX_JOB_GRANTS
+  const MAP122 = join(tmpdir(), 'fs-smoke-identity_map_4030.json')
+  const JOBS122 = join(tmpdir(), 'fs-smoke-job_grants_4030.json')
+  writeFileSync(MAP122, JSON.stringify({ v: 1, people: [
+    { name: '配置错误L3', status: '在职', job_id: 'J_L3_4030', open_ids: { app_a: 'ou_test' } },
+    { name: '配置错误L1', status: '在职', job_id: 'J_L1_4030', open_ids: { app_a: 'ou_l1_4030' } },
+  ] }))
+  writeFileSync(JOBS122, JSON.stringify({ jobs: [
+    { id: 'J_L3_4030', grants: { 系统: 'L3' }, writable_scopes: [], item_grants: {} },
+    { id: 'J_L1_4030', grants: { 财务: 'L1' }, writable_scopes: [], item_grants: {} },
+  ] }))
+  process.env.MAILBOX_IDENTITY_MAP = MAP122
+  process.env.MAILBOX_JOB_GRANTS = JOBS122
+  {
+    const cfg = JSON.parse(readFileSync(CFG_PATH216, 'utf8'))
+    cfg.bots[0].identityGuard = true
+    writeFileSync(CFG_PATH216, JSON.stringify(cfg, null, 2))
+  }
+  await settle(2)
+  const RAW_122 = 'agent-preset/not-found: preset "soccer-pundit" not found'
+  let seq122 = 500100
+  agent.whenIdle = async () => { await new Promise((r) => setTimeout(r, 80)) }
+  agent.send = function (message) {
+    this.sent.push(message)
+    const failure = { message: RAW_122, code: 'NOT_FOUND', status: 404 }
+    agentEvents.push(
+      { type: 'user/message', seq: seq122, data: { content: [{ type: 'text', text: String(message.content[0].text) }], source: { kind: 'user' } } },
+      { type: 'assistant/attempt', seq: seq122 + 1, data: { turn: 122, step: 1, stream: [{ type: 'chunk', chunk: { type: 'finish', reason: { kind: 'error', failure } } }] } },
+      { type: 'turn/end', seq: seq122 + 2, data: { turn: 122, reason: { kind: 'error', error: failure } } },
+    )
+    seq122 += 10
+  }
+  // -- L3+ tier: plain language on the card AND exactly one ALERT line (the card
+  //    promises "admin notified" -- high tier must really alert too, no dedupe gap).
+  {
+    const markA = sentCards.length
+    const logA = consoleLines.length
+    feedInbound('om_4030_alert_l3', '部署配置错误告警测试甲', { openId: 'ou_test' })
+    await settle(4)
+    const bodyA = JSON.stringify(cardsSince(markA))
+    ok(bodyA.includes(DEPLOY_ZH_4030), '★ L3+ 卡面见人话「机器人配置有误（提示词/预设），已通知管理员」')
+    ok(!bodyA.includes('soccer-pundit') && !bodyA.includes('agent-preset/not-found'),
+      '★ L3+ 原始报文零上卡（卡面承诺「已通知管理员」必须真兑现）')
+    const alertsA = consoleLines.slice(logA).filter((l) => l.includes('systemError ALERT['))
+    ok(alertsA.length === 1 && alertsA[0].includes('soccer-pundit')
+      && alertsA[0].includes('chat=') && alertsA[0].includes('bot='),
+      '★★ 高档位也真发 ALERT：恰一行、带原文与 chat/bot（实际 ' + alertsA.length + ' 行）')
+  }
+  // -- L1 tier: unified text + exactly one ALERT (low tier still alerts, once).
+  {
+    const markB = sentCards.length
+    const logB = consoleLines.length
+    feedInbound('om_4030_alert_l1', '部署配置错误告警测试乙', { openId: 'ou_l1_4030' })
+    await settle(4)
+    const bodyB = JSON.stringify(cardsSince(markB))
+    ok(bodyB.includes(UNIFIED_4030) && !bodyB.includes(DEPLOY_ZH_4030),
+      '★ L1 卡面＝统一话术「目前服务不可用，请联系管理员」（低档不见配置细节）')
+    ok(!bodyB.includes('soccer-pundit') && !bodyB.includes('agent-preset/not-found'),
+      '★ L1 原始报文零上卡')
+    const alertsB = consoleLines.slice(logB).filter((l) => l.includes('systemError ALERT['))
+    ok(alertsB.length === 1 && alertsB[0].includes('soccer-pundit'),
+      '★ 低档降级同样真发 ALERT：恰一行（实际 ' + alertsB.length + ' 行）')
+  }
+  writeFileSync(CFG_PATH216, cfgTextPrev122)
+  if (prevMap122) process.env.MAILBOX_IDENTITY_MAP = prevMap122
+  else delete process.env.MAILBOX_IDENTITY_MAP
+  if (prevJobs122) process.env.MAILBOX_JOB_GRANTS = prevJobs122
+  else delete process.env.MAILBOX_JOB_GRANTS
+  await settle(2)
+}
+
+console.log('123) ★🔴 部署配置错误不走自愈：[fs] skip self-heal 行留痕、只 1 张卡、不出现重建/恢复提示（重建救不回配置错误，白烧额度）')
+if (smokeWants('123')) {
+  const DEPLOY_ZH_4030 = '机器人配置有误（提示词/预设），已通知管理员'
+  const cfgTextPrev123 = readFileSync(CFG_PATH216, 'utf8')
+  {
+    const cfg = JSON.parse(readFileSync(CFG_PATH216, 'utf8'))
+    cfg.bots[0].identityGuard = false
+    writeFileSync(CFG_PATH216, JSON.stringify(cfg, null, 2))
+  }
+  await settle(2)
+  const RAW_123 = "Unknown prompt variable: 'kpi_fill'"
+  const mark = sentCards.length
+  const log123 = consoleLines.length
+  agent.whenIdle = async () => { await new Promise((r) => setTimeout(r, 80)) }
+  agent.send = function (message) {
+    this.sent.push(message)
+    const failure = { message: RAW_123, code: 'BAD_REQUEST', status: 400 }
+    agentEvents.push(
+      { type: 'user/message', seq: 500200, data: { content: [{ type: 'text', text: String(message.content[0].text) }], source: { kind: 'user' } } },
+      { type: 'assistant/attempt', seq: 500201, data: { turn: 123, step: 1, stream: [{ type: 'chunk', chunk: { type: 'finish', reason: { kind: 'error', failure } } }] } },
+      { type: 'turn/end', seq: 500202, data: { turn: 123, reason: { kind: 'error', error: failure } } },
+    )
+  }
+  feedInbound('om_4030_skip', '部署配置错误自愈跳过测试')
+  await settle(4)
+  const body = JSON.stringify(cardsSince(mark))
+  ok(createsSince(mark).length === 1,
+    '只 1 张卡（不重建会话；实际 ' + createsSince(mark).length + '）')
+  ok(consoleLines.slice(log123).some((l) => l.includes('[fs] skip self-heal: upstream failure')
+    && l.includes('kpi_fill')),
+    '★ 自愈被跳过且留痕：skip 行带原文（配置错误并入「上游报错不自愈」分流，不进重建腿）')
+  ok(!body.includes('已自动重建会话') && !body.includes('已就地恢复原会话重试'),
+    '★ 卡面不出现自愈/重建提示（重建救不回配置错误，不再白烧额度）')
+  ok(body.includes(DEPLOY_ZH_4030), '卡面人话照常「机器人配置有误（提示词/预设），已通知管理员」')
+  ok(!body.includes('kpi_fill'), '原始报文零上卡')
+  writeFileSync(CFG_PATH216, cfgTextPrev123)
+  await settle(2)
 }
 
 if (failures === 0) {

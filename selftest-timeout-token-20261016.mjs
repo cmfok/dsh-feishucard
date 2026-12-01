@@ -1,18 +1,26 @@
-// 内部记录/内部记录 自测（2026-10-16）——只依赖 Node 内建模块，不启桥本体。
-// 方法：从 index.js **原文**抽出真实的 fetchWithDeadline/httpJson/tokenDigest 源码，
-// 用 new Function 以真实 fetch/AbortSignal/createHash 注入求值后直测（不是抄副本）；
-// 另做源码级静态断言（无整串令牌直出日志、外呼全部走带时限包装器）。
+// Timeout & token-digest selftest (2026-10-16; updated for modular split).
+// Node built-ins only, no bridge boot: fetchWithDeadline/httpJson/tokenDigest are imported
+// directly from lib/feishu-api.mjs (the post-split home of the HTTP primitives and token
+// digest). Source-level static assertions scan index.js plus all lib/*.mjs (index.js alone
+// would false-red now that the logic lives in lib/).
 // 全绿 exit 0；任何一条失败 exit 1。
 
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import {
+  fetchWithDeadline, httpJson, HTTP_JSON_TIMEOUT_MS, HTTP_UPLOAD_TIMEOUT_MS, tokenDigest,
+} from './lib/feishu-api.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const srcPath = join(root, 'index.js')
 const src = readFileSync(srcPath, 'utf8')
+// Post-modular split: static scan covers index.js plus all lib/*.mjs
+const libDir = join(root, 'lib')
+const srcAll = src + readdirSync(libDir).filter((f) => f.endsWith('.mjs'))
+  .map((f) => readFileSync(join(libDir, f), 'utf8')).join('\n')
 
 let pass = 0
 let fail = 0
@@ -21,27 +29,12 @@ function ok(name, cond, detail) {
   else { fail += 1; console.log('[FAIL] ' + name + (detail ? ' —— ' + detail : '')) }
 }
 
-// ---- 从源码原文抽取被测函数 -------------------------------------------------
-const httpStart = src.indexOf('  const HTTP_JSON_TIMEOUT_MS = 15000')
-const httpEnd = src.indexOf('  function parseJson(text)')
-ok('S0 抽取标记存在（HTTP 区块）', httpStart >= 0 && httpEnd > httpStart,
-  'httpStart=' + httpStart + ' httpEnd=' + httpEnd)
-const httpSnippet = httpStart >= 0 && httpEnd > httpStart ? src.slice(httpStart, httpEnd) : ''
-const httpFactory = httpSnippet
-  ? new Function('fetch', 'AbortSignal', httpSnippet
-    + '\nreturn { httpJson, fetchWithDeadline, HTTP_JSON_TIMEOUT_MS, HTTP_UPLOAD_TIMEOUT_MS };')
-  : null
-const httpApi = httpFactory ? httpFactory(fetch, AbortSignal) : null
-
-const tdStart = src.indexOf('  function tokenDigest(token) {')
-const tdEnd = tdStart >= 0 ? src.indexOf('\n  }\n', tdStart) + 4 : -1
-ok('S0 抽取标记存在（tokenDigest）', tdStart >= 0 && tdEnd > tdStart,
-  'tdStart=' + tdStart + ' tdEnd=' + tdEnd)
-const tdSnippet = tdStart >= 0 && tdEnd > tdStart ? src.slice(tdStart, tdEnd) : ''
-const tdFactory = tdSnippet
-  ? new Function('createHash', tdSnippet + '\nreturn { tokenDigest };')
-  : null
-const tokenDigest = tdFactory ? tdFactory(createHash).tokenDigest : null
+// ---- functions under test = real module exports (no source extraction) ----------
+const httpApi = { httpJson, fetchWithDeadline, HTTP_JSON_TIMEOUT_MS, HTTP_UPLOAD_TIMEOUT_MS }
+ok('S0 真模块可导入（lib/feishu-api.mjs HTTP 原语）',
+  typeof httpApi.httpJson === 'function' && typeof httpApi.fetchWithDeadline === 'function'
+  && httpApi.HTTP_JSON_TIMEOUT_MS === 15000 && httpApi.HTTP_UPLOAD_TIMEOUT_MS === 60000)
+ok('S0 真模块可导出 tokenDigest', typeof tokenDigest === 'function')
 
 // ---- 假慢服务器：接受连接但永不响应 ------------------------------------------
 const slowServer = createServer(() => { /* 收下请求，一个字节都不回 */ })
@@ -132,25 +125,25 @@ const fullTokenPatterns = [
   /\(already settled\?\)' \+ token\)/,
   /String\(token\)\.slice\(0, 8\)\)/,
 ]
-const patternHits = fullTokenPatterns.flatMap((re) => src.match(new RegExp(re.source, 'g')) || [])
+const patternHits = fullTokenPatterns.flatMap((re) => srcAll.match(new RegExp(re.source, 'g')) || [])
 ok('S1 旧的整串/截断令牌日志形态清零', patternHits.length === 0,
   '残留=' + JSON.stringify(patternHits.slice(0, 5)))
-const digestCalls = (src.match(/tokenDigest\(/g) || []).length
+const digestCalls = (srcAll.match(/tokenDigest\(/g) || []).length
 ok('S1 令牌日志已全部换成摘要形态（定义 1 处 + 调用 ≥9 处）', digestCalls >= 10,
   'tokenDigest( 出现次数=' + digestCalls)
 
 // ---- S2：静态断言——外呼全部带有限时限 ---------------------------------------
-const bareFetches = (src.match(/await fetch\(/g) || []).length
-const wrapperFetch = /return await fetch\(url, \{ \.\.\.options, signal \}\)/.test(src)
+const bareFetches = (srcAll.match(/await fetch\(/g) || []).length
+const wrapperFetch = /return await fetch\(url, \{ \.\.\.options, signal \}\)/.test(srcAll)
 ok('S2 全文件仅剩包装器内 1 处裸 fetch', bareFetches === 1 && wrapperFetch,
   'await fetch( 数=' + bareFetches + ' 包装器形态=' + wrapperFetch)
-const uploadWrapped = (src.match(/fetchWithDeadline\('https:\/\/open\.feishu\.cn\/open-apis\/im\/v1\/(images|files)'/g) || []).length
+const uploadWrapped = (srcAll.match(/fetchWithDeadline\('https:\/\/open\.feishu\.cn\/open-apis\/im\/v1\/(images|files)'/g) || []).length
 ok('S2 图片/文件上传走 60s 宽限包装器', uploadWrapped === 2
-  && /HTTP_UPLOAD_TIMEOUT_MS = 60000/.test(src), '上传包装数=' + uploadWrapped)
-const downloadWrapped = /fetchWithDeadline\(url,\s*\n\s*\{ headers: \{ Authorization: 'Bearer ' \+ token \} \}, HTTP_UPLOAD_TIMEOUT_MS\)/.test(src)
+  && /HTTP_UPLOAD_TIMEOUT_MS = 60000/.test(srcAll), '上传包装数=' + uploadWrapped)
+const downloadWrapped = /fetchWithDeadline\(url,\s*\n\s*\{ headers: \{ Authorization: 'Bearer ' \+ token \} \}, HTTP_UPLOAD_TIMEOUT_MS\)/.test(srcAll)
 ok('S2 入站资源下载走有限时限包装器', downloadWrapped)
-ok('S2 默认 15s 时限已定义', /HTTP_JSON_TIMEOUT_MS = 15000/.test(src))
-ok('S2 超时失败报文带「超时」字样', /超时（timeout）/.test(src))
+ok('S2 默认 15s 时限已定义', /HTTP_JSON_TIMEOUT_MS = 15000/.test(srcAll))
+ok('S2 超时失败报文带「超时」字样', /超时（timeout）/.test(srcAll))
 
 // ---- 收尾 ---------------------------------------------------------------------
 slowServer.closeAllConnections && slowServer.closeAllConnections()

@@ -288,7 +288,7 @@ function selftest () {
   console.log('── 1) 默认零触发（其他 bot 写入为零的机器保证）──')
   ok(decideG3FailureReport({ ...base, env: {} }) === null, '白名单未注入 ⇒ null（全局关闭）')
   ok(decideG3FailureReport({ ...base, env: { AIAD_G3_REPORT_CWD_ALLOW: allow } }) === null, '白名单在但 INBOX_ROOT 未注入 ⇒ null（不接生产）')
-  ok(decideG3FailureReport({ ...base, cwd: 'P:\\Qoder\\work' }) === null, '白名单在但 cwd 不在名单 ⇒ null（其他 workspace 零写入）')
+  ok(decideG3FailureReport({ ...base, cwd: '/tmp/other-workspace' }) === null, '白名单在但 cwd 不在名单 ⇒ null（其他 workspace 零写入）')
   ok(decideG3FailureReport({ ...base, cwd: '' }) === null, 'cwd 拿不到 ⇒ null（fail-closed）')
 
   console.log('── 2) 命中与路径形态无关 ──')
@@ -326,7 +326,7 @@ function selftest () {
   ok(decideG3FailureReport({ ...base, nowMs: 1000 + 59999 + 60000 }) !== null, '窗口过期 ⇒ 放行')
   ok(decideG3FailureReport({ ...base, toolName: 'other_tool', nowMs: 1000 + 60002 }) !== null, '不同工具不互相误挡')
 
-  console.log('── 6) 恢复钩子（ 第⑦层）：登记→同工具成功关联→一次性→过窗→门禁 ──')
+  console.log('── 6) 恢复钩子（第⑦层）：登记→同工具成功关联→一次性→过窗→门禁 ──')
   resetG3DedupeForTest()
   ok(decideG3RecoveryReport({ ...base, toolName: 'query_orders', nowMs: 2000 }) === null, '无失败登记 ⇒ null（不误报恢复）')
   // 模拟失败登记：直接调 decide 不走 spawn；登记在 reportG3Failure 内 —— selftest 用等价路径：
@@ -348,7 +348,7 @@ function selftest () {
   ok(decideG3RecoveryReport({ ...base, toolName: 'other_tool', nowMs: 5000 }) === null, '不同工具名 ⇒ null（不跨工具误配）')
   ok(decideG3RecoveryReport({ env: {}, cwd: '/srv/example/agents/analyst', toolName: 'query_orders', nowMs: 5000 }) === null, '门禁 1：白名单未注入 ⇒ null（零触发红线不变）')
   ok(decideG3RecoveryReport({ env: { AIAD_G3_REPORT_CWD_ALLOW: allow }, cwd: '/srv/example/agents/analyst', toolName: 'query_orders', nowMs: 5000 }) === null, '门禁 2：INBOX_ROOT 未注入 ⇒ null')
-  ok(decideG3RecoveryReport({ ...base, cwd: 'P:\\Qoder\\work', toolName: 'query_orders', nowMs: 5000 }) === null, '门禁 3：cwd 不在白名单 ⇒ null（其他 workspace 零写入）')
+  ok(decideG3RecoveryReport({ ...base, cwd: '/tmp/other-workspace', toolName: 'query_orders', nowMs: 5000 }) === null, '门禁 3：cwd 不在白名单 ⇒ null（其他 workspace 零写入）')
   // 过窗：登记 30 分钟前的失败，成功不再关联（防久远失败被无关成功误配）。
   pendingRecoveries.set('/srv/example/agents/analyst|query_orders', {
     agent: 'analyst', tool: 'query_orders', occurredAt: 'old', exitStatus: 'failed',

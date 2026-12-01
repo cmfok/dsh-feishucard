@@ -1,6 +1,6 @@
 {
   "name": "dsh-feishucard",
-  "version": "0.8.46",
+  "version": "0.8.48",
   "engines": {
     "node": ">=22.15.0"
   },
@@ -22,6 +22,15 @@
   },
   "files": [
     "index.js",
+    "lib/feishu-api.mjs",
+    "lib/card-render.mjs",
+    "lib/command-parse.mjs",
+    "lib/approval-card.mjs",
+    "lib/user-question.mjs",
+    "lib/card-send.mjs",
+    "lib/session-state.mjs",
+    "lib/command-route.mjs",
+    "lib/card-watcher.mjs",
     "evalchat-route.mjs",
     "identity-inject.mjs",
     "heal-handoff.mjs",
@@ -38,9 +47,8 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check helper.cjs",
+    "check": "node --check index.js && node --check helper.cjs && node --check lib/feishu-api.mjs && node --check lib/card-render.mjs && node --check lib/command-parse.mjs && node --check lib/approval-card.mjs && node --check lib/user-question.mjs && node --check lib/card-send.mjs && node --check lib/session-state.mjs && node --check lib/command-route.mjs && node --check lib/card-watcher.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "scrub": "node scripts/pre-publish-scrub.mjs",
     "sync": "node scripts/sync-to-profile.mjs",
     "smoke:quick": "node scripts/smoke.mjs --quick",
     "smoke:list": "node scripts/smoke.mjs --list"

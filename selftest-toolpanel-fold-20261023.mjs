@@ -11,12 +11,16 @@
 // 用例 D：payloadPlainText 保留原文换行（救援正文可读）。
 // 用例 E：源码静态断言（0.8.25 标记存在）。
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { chunkText, payloadPlainText, CARD_FOLD_THRESHOLD, FOLD_CHUNK_CHARS } from './lib/card-render.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(root, 'index.js'), 'utf8')
+const cardSendSrc = readFileSync(join(root, 'lib', 'card-send.mjs'), 'utf8')
+const srcAll = src + readdirSync(join(root, 'lib')).filter((f) => f.endsWith('.mjs'))
+  .map((f) => readFileSync(join(root, 'lib', f), 'utf8')).join('\n')
 
 let pass = 0
 let fail = 0
@@ -25,31 +29,29 @@ function ok(name, cond, detail) {
   else { fail += 1; console.log('[FAIL] ' + name + (detail ? ' —— ' + detail : '')) }
 }
 
-// ---- 从源码原文抽取被测区块 ---------------------------------------------------
-const chunkStart = src.indexOf('  function chunkText(text, size) {')
-const chunkEnd = src.indexOf('  // 一段 markdown 里有几张表')
-ok('S0 抽取标记存在（chunkText 区块）', chunkStart >= 0 && chunkEnd > chunkStart)
-const chunkSnippet = chunkStart >= 0 && chunkEnd > chunkStart ? src.slice(chunkStart, chunkEnd) : ''
+// ---- post-modular-split test strategy -----------------------------------------
+// chunkText/payloadPlainText moved to lib/card-render.mjs, so import them directly;
+// the window-fold section still lives inside sanitizeCardElements in lib/card-send.mjs,
+// extracted from that file by its original marker.
+ok('S0 chunkText/payloadPlainText 由 lib/card-render.mjs 导出',
+  typeof chunkText === 'function' && typeof payloadPlainText === 'function')
 
-const foldStart = src.indexOf('    if (elements.length > CARD_FOLD_THRESHOLD) {')
-const foldEnd = src.indexOf("    // 观测指纹（维护者 2026-10-03 §3")
-ok('S1 抽取标记存在（窗口折叠区块）', foldStart >= 0 && foldEnd > foldStart,
+// Since 0.8.29 the fold gate is dual (top-level OR recursive overflow);
+// deepCount is injected by the case (definition line not extracted) to keep case-side control.
+const foldStart = cardSendSrc.indexOf('    if (elements.length > CARD_FOLD_THRESHOLD || deepCount > CARD_ELEMENT_DEEP_THRESHOLD) {')
+const foldEnd = cardSendSrc.indexOf("    // 观测指纹（2026-10-03 §3")
+ok('S1 抽取标记存在（窗口折叠区块，lib/card-send.mjs）', foldStart >= 0 && foldEnd > foldStart,
   'start=' + foldStart + ' end=' + foldEnd)
-const foldSnippet = foldStart >= 0 && foldEnd > foldStart ? src.slice(foldStart, foldEnd) : ''
+const foldSnippet = foldStart >= 0 && foldEnd > foldStart ? cardSendSrc.slice(foldStart, foldEnd) : ''
 
-const pptStart = src.indexOf('  function payloadPlainText(payload) {')
-const pptEnd = src.indexOf('  //  存档抽取器')
-ok('S2 抽取标记存在（payloadPlainText 区块）', pptStart >= 0 && pptEnd > pptStart)
-const pptSnippet = pptStart >= 0 && pptEnd > pptStart ? src.slice(pptStart, pptEnd) : ''
+ok('S2 真模块常量口径不变', CARD_FOLD_THRESHOLD === 180 && FOLD_CHUNK_CHARS === 3000)
 
-const foldFn = foldSnippet && chunkSnippet
-  ? new Function('elements', 'CARD_FOLD_THRESHOLD', 'FOLD_CHUNK_CHARS', chunkSnippet
-      + '\n' + foldSnippet + '\nreturn elements;')
+const foldFn = foldSnippet
+  ? new Function('elements', 'CARD_FOLD_THRESHOLD', 'FOLD_CHUNK_CHARS',
+      'deepCount', 'CARD_ELEMENT_DEEP_LIMIT', 'CARD_ELEMENT_DEEP_THRESHOLD', 'chunkText',
+      foldSnippet + '\nreturn elements;')
   : null
-const pptFn = pptSnippet ? new Function('payload', pptSnippet + '\nreturn payloadPlainText(payload);') : null
-
-const CARD_FOLD_THRESHOLD = 180
-const FOLD_CHUNK_CHARS = 3000
+const pptFn = payloadPlainText
 
 // 工具折叠面板构件（与 index.js 渲染 tools 块的真实形状一致）
 function toolPanel(line) {
@@ -72,7 +74,8 @@ if (foldFn) {
   for (let i = 0; i < 60; i++) els.push(md('旁白' + i))
   els.push(toolPanel('⚙️ bash — npm test（工具行A）'))
   for (let i = 60; i < 185; i++) els.push(md('旁白' + i))
-  const outA = foldFn(els.slice(), CARD_FOLD_THRESHOLD, FOLD_CHUNK_CHARS)
+  const outA = foldFn(els.slice(), CARD_FOLD_THRESHOLD, FOLD_CHUNK_CHARS,
+    0, 190, 170, chunkText)
   const panelsA = outA.filter((e) => e && e.tag === 'collapsible_panel'
     && e.header && e.header.title && typeof e.header.title.content === 'string'
     && e.header.title.content.indexOf('🛠️ 工具调用 · 历史') === 0)
@@ -88,7 +91,8 @@ if (foldFn) {
     && json.indexOf('工具行A') >= 0)
 
   // ---- 用例 B：幂等（二次折叠不堆积） -----------------------------------------
-  const outB = foldFn(outA.slice(), CARD_FOLD_THRESHOLD, FOLD_CHUNK_CHARS)
+  const outB = foldFn(outA.slice(), CARD_FOLD_THRESHOLD, FOLD_CHUNK_CHARS,
+    0, 190, 170, chunkText)
   const panelsB = outB.filter((e) => e && e.tag === 'collapsible_panel'
     && e.header && e.header.title && typeof e.header.title.content === 'string'
     && e.header.title.content.indexOf('🛠️ 工具调用 · 历史') === 0)
@@ -123,8 +127,8 @@ if (pptFn) {
 }
 
 // ---- 用例 E：源码静态断言 -------------------------------------------------------
-ok('E1 0.8.25 工具历史面板标记存在', src.indexOf('🛠️ 工具调用 · 历史') >= 0)
-ok('E2 payloadPlainText 递归标记存在', src.indexOf('救援抽取改为**递归**') >= 0)
+ok('E1 0.8.25 工具历史面板标记存在', srcAll.indexOf('🛠️ 工具调用 · 历史') >= 0)
+ok('E2 payloadPlainText 递归标记存在', srcAll.indexOf('救援抽取改为**递归**') >= 0)
 
 console.log('---')
 console.log('PASS=' + pass + ' FAIL=' + fail)

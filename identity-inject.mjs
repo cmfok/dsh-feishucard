@@ -1,7 +1,7 @@
 /**
  * identity-inject.mjs —— D5「身份注入」内核（ESM 版，插件仓库内可 import）
  *
- * 来源：`P:\Qoder\work\output\g9-identity\identity-inject.js`（已自证 18/18），
+ * 来源：工作目录（已自证 18/18），
  *       本文件只是把导出方式换成 ESM（本仓库是 `export function apply` 的 ESM 插件）。
  *
  * 规格依据：NODE1 v3 §2.5
@@ -34,17 +34,17 @@
  *     ③ 新增入参校验 `verifiedIdField`（类型/长度≤64/字符集 [A-Za-z0-9_-]），形状不符＝当真值缺失，
  *       按「判不了不转发」处理，不编造兜底。`--selftest` 增第 8 节钉住以上三件。
  *   V0.9-26103101 2026-10-31 —— fix-4（根级规则 A17 硬编码盘符）：`assetCandidates` 第③级兜底不再直接
- *     写死 `['P:/Qoder/work','D:/Work']`，改为**优先读 `WORK_ROOT` 环境变量**；env 缺失时才回落原数组
+ *     写死旧默认工作区路径数组，改为**优先读 `WORK_ROOT` 环境变量**；env 缺失时才回落默认候选
  *     并向 stderr 打一行提示（每进程一次，避免现网无 env 时直接坏）。判定顺序与返回值形状不变。
  *     同文件其余盘符字面量仅存在于注释/历史来源说明（第 4、66-67、490 行），非执行路径，不改。
  *   V0.8-26102902 2026-10-29 —— 内部记录 第4项收尾：`--selftest` parity 段自己的解释器探测
  *     仍是空 `catch`，parity 被跳过时看不出为什么（与 `currentPython()` 同族）。改为逐候选记
  *     退出码/抛出原因，并写进「跳过 parity」那行；只动自测输出，不改解析与判定。
- *   V0.8-26102901 2026-10-29 —— 内部记录（WO `output/工单/wo-feishu-config-world-readable-and-eacces-20261015.md` 第4项续）：
+ *   V0.8-26102901 2026-10-29 —— 内部记录（内部记录 第4项续）：
  *     `currentPython()` 探测解释器时的静默 catch 改显式留痕——逐候选记「名称＋错误码/退出码/信号」，
  *     三个候选全挂时向 stderr 打一条明确告警。🔴 探测结果与回退语义不变（仍 `return 'python3'`），
  *     调用方契约不受影响；只加可见性。
- *   V0.8-26102201 2026-10-22 —— 内部记录 第4项（WO `output/工单/wo-feishu-config-world-readable-and-eacces-20261015.md` §5）：
+ *   V0.8-26102201 2026-10-22 —— 内部记录 第4项（内部记录 §5）：
  *     本地增量表 `identity_map.local.json` 的读态不再被空 `catch` 无声吞 ⇒ 新增 `noteLocalMapRead`
  *     显式留痕（absent／parse_fail／unreadable 三态，只记状态＋路径＋错误码＋影响，不落文件内容）。
  *     🔴 判定语义与降级行为不变（读不到增量照旧只用主表解析，不新增崩溃路径）。
@@ -121,7 +121,7 @@ let __warnedNoWorkRoot = false
  *
  * 候选顺序（取第一个存在的）：
  *   1. **环境变量**（`MAILBOX_IDENTITY_MAP` / `MAILBOX_RESOLVER`）—— 部署时覆盖用
- *   2. **服务器固定路径** `服务器脚本` —— 8 个员工 bot 的生产位置
+ *   2. **服务器固定路径** 服务器脚本 —— 8 个员工 bot 的生产位置
  *   3. 🔑 **`<工作区>/output/g9-identity/…`** —— 任何开发机都成立：
  *        · 调用方传入的工作区、cwd 逐级向上，再兜底 `WORK_ROOT` 环境变量（V0.9 起，A17）
  *        · `WORK_ROOT` 未设置时才回落到已知开发机位置（兼容旧形态，并打一次提示）
@@ -201,7 +201,7 @@ export function pickJobGrantsPath (workspaceRoot) {
 
 // 🔑 **本地增量表路径**（第十三轮 MEDIUM#3：导出面，别再让"读不读增量"变成两处各自的私事）
 //    每台一份，**放在工作区之外**（`~/.dsh-feishucard/`）⇒ **天然不参与 Syncthing**
-//    ⇒ HOME / 维护者-OFFICE **各写各的**（两台 bot 的 app_id 不同），**不会互相覆盖**
+//    ⇒ HOME / 办公机 **各写各的**（两台 bot 的 app_id 不同），**不会互相覆盖**
 //      （主表是共享的、只读；增量只补 `open_ids{本机 bot 的 app_id}`）。
 //    2026-10-04 关切：「表放工作区会同步到公司电脑，那公司和服务器也不会被锁死」——
 //    主表共享解决"读得到"，本地增量解决"各自认得出"。
@@ -226,7 +226,7 @@ export class TurnIdentityStore {
       chatId: chatId || '',
       messageId: messageId || '',
       tableOk: tableOk !== false,
-      // 工单1364（案1，2026-10-15）：resolver 错误码原文随 rec 透传，供调用侧 DENY
+      // 内部记录（案1，2026-10-15）：resolver 错误码原文随 rec 透传，供调用侧 DENY
       // 告警行附带打印 —— tableOk 只说「stat 到文件」，读不了（EACCES/EPERM）全靠这里可见。
       err: err || null,
       // 内部记录（配套改动 方案A）：关闸支的「桥侧真值」——入站事件 sender_id 校验后的
@@ -405,7 +405,7 @@ function loadMapJs (raw) {
 }
 
 /**
- * 工单1364（案1 最小修，2026-10-15）：主表读文件异常 → resolver err 文案（导出＝供变异自测直测）。
+ * 内部记录（案1 最小修，2026-10-15）：主表读文件异常 → resolver err 文案（导出＝供变异自测直测）。
  *
  * EACCES/EPERM ＝ 表文件**在**但读不了（属组/权限位问题）——此前只会吐
  * `resolver_js_failed:EACCES: permission…`，而 tableOk 仍是 true ⇒ DENY 告警打
@@ -432,7 +432,7 @@ export function mapMainReadError (e) {
  *   · 本仓 `.gitignore` 第 12 行明确把它排除在仓库之外 ⇒ 仓内"缺件"是设计；
  *   · README「身份表放哪」写的是「每台机器**可**另放一份」，`INTERFACE.md` 第 3 行默认值列
  *     「未设（用默认路径）」；它只按 name 给主表**补** `open_ids`，缺了主表照常解析。
- *   ⇒ 生产 `<配置目录>/` 没有它＝设计内状态，不是功能缺位。
+ *   ⇒ 生产 生产目录 没有它＝设计内状态，不是功能缺位。
  * 但"设计内正常"不等于"出事也不许看见"：旧实现把「没有表」「表坏了」「读不了」三种情形
  * 一并吞成同一个无声降级，真出权限/内容问题时日志零线索（WO 所说的「静默失效」）。
  *
@@ -606,7 +606,7 @@ export function makeResolver ({ mapPath = null,
 
   // **动态取路径**：显式入参 ＞ 环境变量 ＞ 服务器固定路径 ＞ `<工作区>/output/g9-identity/`
   // ⇒ 每次调用都重新判 ⇒ 表放进来 / 移走立刻生效，不必等热重载；
-  // ⇒ **跟着工作区走**，所以 HOME(`P:\Qoder\work`) 与 维护者-OFFICE(`D:\Work`) 都能找到（2026-10-04 要求）。
+  // ⇒ **跟着工作区走**，所以 不同开发机工作区都能找到（2026-10-04 要求）。
   function currentMapPath () {
     if (mapPath) return mapPath
     if (process.env.MAILBOX_IDENTITY_MAP) return process.env.MAILBOX_IDENTITY_MAP
@@ -690,7 +690,7 @@ export function makeResolver ({ mapPath = null,
           //   同一份坏主表，JS 通道吐 `resolver_js_failed:map_unavailable`、
           //   Python 通道吐 `map_unavailable`，两条通道的口径**不等价**。
           //   现在：文档内的码原样透出，其它异常才带 `resolver_js_failed:` 前缀（那是"意外"，本来就该可见）。
-          //   EACCES/EPERM 分支见 mapMainReadError（工单1364 案1）。
+          //   EACCES/EPERM 分支见 mapMainReadError（内部记录 案1）。
           res = { actor: null, err: mapMainReadError(e), tableOk: true }
         }
         cache.set(openId, res)
@@ -755,7 +755,7 @@ export function selftest () {
   ok(decideAction({ hasOwner: true, actor: { name: 'x' } }) === 'overwrite', '飞书回合 ＋ 有 actor ⇒ 覆写')
   ok(decideAction({ hasOwner: true, actor: null }) === 'deny', '🔴 飞书回合 ＋ 无 actor ⇒ 拒绝')
   ok(decideAction({ hasOwner: true, actor: null, tableOk: false }) === 'deny',
-    '🔴 **表不可达也照样拒**（执行不了总比泄露好；救急走主 A 准 / SSH 修表）')
+    '🔴 **表不可达也照样拒**（执行不了总比泄露好；救急走本地特权/SSH 修表）')
   ok(decideAction({ hasOwner: true, actor: null, tableOk: true }) === 'deny',
     '🔴 表可达但认不出这个人 ⇒ 同样拒（两者本质一样：拿不到身份）')
 
@@ -793,12 +793,12 @@ export function selftest () {
   ok(r.resolve('ou_x').err === 'map_unavailable', '表不存在 ⇒ map_unavailable（tableOk=false **仅供告警文案**；上层按 fail-closed 拒，不再据此放行）')
   ok(r.resolve('').err === 'no_open_id', '空 open_id ⇒ no_open_id')
 
-  console.log('── 5b) 工单1364 案1 变异自测：EACCES ⇒ 显式「表存在但不可读」──')
+  console.log('── 5b) 变异自测：EACCES ⇒ 显式「表存在但不可读」──')
   const eAcc = Object.assign(new Error('permission denied, open x'), { code: 'EACCES' })
   ok(mapMainReadError(eAcc).includes('map_unreadable') &&
      mapMainReadError(eAcc).includes('表存在但不可读') &&
      mapMainReadError(eAcc).includes('非未登记'),
-    'EACCES ⇒ map_unreadable 显式标注（表在但读不了 ≠ 未登记， 误判根因封堵）')
+    'EACCES ⇒ map_unreadable 显式标注（表在但读不了 ≠ 未登记，误判根因封堵）')
   ok(mapMainReadError(eAcc).includes('EACCES'), '标注附错误码原文（排查者直接读码）')
   ok(mapMainReadError(Object.assign(new Error('x'), { code: 'EPERM' })).includes('map_unreadable'), 'EPERM 同判')
   ok(mapMainReadError(new Error('map_unavailable')) === 'map_unavailable', '坏 JSON 仍原样吐 map_unavailable（JS/Py 两通道口径等价不回归）')
@@ -838,7 +838,7 @@ export function selftest () {
     }
   }
 
-  console.log('── 5c) 中台 第4项：本地增量表读态必须显式留痕（旧＝空 catch 无声吞）──')
+  console.log('── 5c) 本地增量表读态必须显式留痕（旧＝空 catch 无声吞）──')
   {
     const td = fs.mkdtempSync(path.join(os.tmpdir(), 'tbl1866-'))
     const mapF = path.join(td, 'identity_map.json')
@@ -1132,4 +1132,33 @@ const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === fil
 if (invokedDirectly) {
   if (process.argv.includes('--selftest')) process.exit(selftest())
   console.log('用法：node identity-inject.mjs --selftest')
+}
+
+// ── host-side identity glue (moved from index.js during modular split) ──
+// Singletons live here now: one store/resolver per process, shared by all bots.
+export let __turnIdentity = null
+export let __identityResolver = null
+
+// ⚠️ `workspaceRoot` 是 `apply()` 内的局部（index.js:356），**模块级的本函数访问不到** ——
+//    2026-10-04 实测踩过：这里写成 `workspaceRoot()` ⇒ 每次抛 `workspaceRoot is not defined`，
+//    而调用处的 try/catch 把它**静默吞掉** ⇒ **身份注入悄悄失效**（`rec` 始终为 null，
+//    看起来"没被锁死"很安全，其实**根本没在认人**）。
+//    ⇒ **必须由调用方把工作区传进来**（三个调用点都在 `apply()` 作用域内，拿得到）。
+export function identityCtx (ws) {
+  if (!__turnIdentity) __turnIdentity = new TurnIdentityStore()
+  // 🔑 表/resolver 的路径**跟着工作区走**（2026-10-04 要求）：
+  //    服务器 服务器脚本 优先，其次 `<工作区>/output/g9-identity/`。
+  //    ⇒ 表放在工作区里 ⇒ **Syncthing 会把它同步到各开发机** ⇒ HOME(工作目录) 与
+  //      办公机(工作目录) 都找得到，**两台都不会被锁死**。不写死任何盘符。
+  if (!__identityResolver) __identityResolver = makeResolver({ workspaceRoot: ws || process.cwd() })
+  return { store: __turnIdentity, resolver: __identityResolver }
+}
+// P1-1（0.8.0 互认出站）：主表路径 —— resolver 已建就直接复用它选定的路径（含工作区探测），
+// 没建过则独立探测一次。出站 @ 的 name→id 兜底解析只读这张表。
+export function identityMapPath () {
+  try { return __identityResolver ? __identityResolver.mapPath : pickMapPath(null) } catch { return '' }
+}
+
+export function identityGuardOn(bot) {
+  return Boolean(bot && bot.cfg && bot.cfg.identityGuard)
 }

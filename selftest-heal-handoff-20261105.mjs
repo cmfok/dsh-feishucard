@@ -8,7 +8,7 @@
 // 注：这里测的是**纯逻辑模块** heal-handoff.mjs ＋ index.js 的源码级钉子；
 //     端到端行为（真机空回复触发一次自愈）由 lead 在主区跑 npm run smoke 覆盖。
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
@@ -28,6 +28,10 @@ function ok(name, cond, detail) {
 
 const root = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(root, 'index.js'), 'utf8')
+// Modular split: loadChats/persistChats/createDedicated/heal budget moved to
+// lib/session-state.mjs; source-level assertions now scan index.js plus all lib/*.mjs.
+const srcAll = src + readdirSync(join(root, 'lib')).filter((f) => f.endsWith('.mjs'))
+  .map((f) => readFileSync(join(root, 'lib', f), 'utf8')).join('\n')
 
 // ---- 建样本事件的构件（形状照宿主真实事件：user/message 正文在 data.content，
 //      assistant/message 正文在 data.message.content 的 text 块里）--------------------
@@ -41,9 +45,9 @@ const asstEv = (text) => ({
 })
 
 // ---- S0：源码级钉子（三处改动必须同时在场）----------------------------------------
-const healStart = src.indexOf("} else if (!turn.hadOutput && (sessionReused || sessionCorruptFailure)) {")
-const healEnd = src.indexOf('    if (turn.waitError) {', healStart)
-const healBlock = healStart >= 0 && healEnd > healStart ? src.slice(healStart, healEnd) : ''
+const healStart = srcAll.indexOf("} else if (!turn.hadOutput && (sessionReused || sessionCorruptFailure)) {")
+const healEnd = srcAll.indexOf('    if (turn.waitError) {', healStart)
+const healBlock = healStart >= 0 && healEnd > healStart ? srcAll.slice(healStart, healEnd) : ''
 ok('S0a 找到自愈块（抽取区间非空）', healBlock.length > 500, 'len=' + healBlock.length)
 
 // C：旧条目不再 splice，且新建时旧条目标记为已交接
@@ -52,22 +56,22 @@ ok('S0b [C] 自愈块内不再 splice 掉旧会话条目',
 ok('S0c [C] 自愈块内 push 新条目并显式保留旧条目（打「已交接」标记）',
   /chat\.sessions\.push\(/.test(healBlock) && /HEAL_OLD_LABEL/.test(healBlock))
 ok('S0d [C] 重建有额度（防无限重建）',
-  /canRebuildAfterHeal\(/.test(healBlock) && /const HEAL_REBUILD_MAX\s*=\s*\d+/.test(src))
+  /canRebuildAfterHeal\(/.test(healBlock) && /const HEAL_REBUILD_MAX\s*=\s*\d+/.test(srcAll))
 // A：先就地恢复再重试（恢复腿必须在重建之前出现）
 const resumeAt = healBlock.indexOf('reviveSessionForRetry(')
 const rebuildAt = healBlock.indexOf('createDedicated(')
 ok('S0e [A] 自愈块内有「就地恢复」调用，且排在重建之前',
   resumeAt > 0 && rebuildAt > resumeAt, 'resumeAt=' + resumeAt + ' rebuildAt=' + rebuildAt)
 ok('S0f [A] 恢复腿只重试一次、不循环（无 while/for 包裹重试）',
-  /async function reviveSessionForRetry/.test(src) && !/while\s*\([^)]*hadOutput/.test(healBlock))
+  /async function reviveSessionForRetry/.test(srcAll) && !/while\s*\([^)]*hadOutput/.test(healBlock))
 // B：重建重跑时带交接前缀，且摘要是「正文构造器」产出的
 ok('S0g [B] 重建重跑时传入交接前缀（runTurn(handle.agent, { prefix: digest })）',
   /runTurn\(handle\.agent,\s*\{\s*prefix:\s*digest\s*\}\)/.test(healBlock))
 ok('S0h [B] 交接摘要由 heal-handoff 构造（不是只拼一个会话 id）',
-  /import \{ buildHealHandoff \} from '\.\/heal-handoff\.mjs'/.test(src)
-  && /buildHealHandoff\(\{\s*events, oldSessionId, reason/.test(src))
+  /import \{ buildHealHandoff \} from '\.\/heal-handoff\.mjs'/.test(srcAll)
+  && /buildHealHandoff\(\{\s*events, oldSessionId, reason/.test(srcAll))
 ok('S0i [B] runTurn 的消息正文里接了 opts.prefix 通道（与日期锚同一拼接点）',
-  /dateAnchor \+ \(opts && opts\.prefix \? opts\.prefix : ''\) \+ label \+ text/.test(src))
+  /dateAnchor \+ \(opts && opts\.prefix \? opts\.prefix : ''\) \+ label \+ text/.test(srcAll))
 
 // ---- 1. 正常对话流：id / 正文 / 原因 三样都在 -------------------------------------
 const normalEvents = [
@@ -211,33 +215,34 @@ ok('9c 默认（未传 keptInBinding）仍提示 /switch 可切回',
 // ---- 10. index.js 接线钉子：两条「自动新建会话」腿都必须注入交接 ---------------------
 // 变异测试口径：把下面任一处改回旧实现（不赋值 autoHandoff / 不传 leadOpts），对应断言必红。
 ok('10a 旧会话不可恢复（fallback）腿把交接赋给 autoHandoff',
-  /autoHandoff = healHandoffText\(\s*\n?\s*prevEntry && prevEntry\.handle && prevEntry\.handle\.agent, prevId,/.test(src))
+  /autoHandoff = healHandoffText\(\s*\n?\s*prevEntry && prevEntry\.handle && prevEntry\.handle\.agent, prevId,/.test(srcAll))
 ok('10b legacy 丢弃腿以 keptInBinding:false 注入（不谎称可切回）',
-  /autoHandoff = healHandoffText\(null, droppedId,[\s\S]{0,240}?keptInBinding: false/.test(src))
+  /autoHandoff = healHandoffText\(null, droppedId,[\s\S]{0,240}?keptInBinding: false/.test(srcAll))
 ok('10c 首轮 runTurn 经 leadOpts.prefix 把交接拼进消息正文',
-  /const leadOpts = Object\.assign\(/.test(src)
-  && /autoHandoff \? \{ prefix: autoHandoff \}/.test(src)
-  && /runTurn\(commandHold && commandHold\.agent \? commandHold\.agent : agent, leadOpts\)/.test(src))
+  /const leadOpts = Object\.assign\(/.test(srcAll)
+  && /autoHandoff \? \{ prefix: autoHandoff \}/.test(srcAll)
+  && /runTurn\(commandHold && commandHold\.agent \? commandHold\.agent : agent, leadOpts\)/.test(srcAll))
 ok('10d loadChats 记下被丢弃的 legacy id（交接才有东西可交代）',
-  /bot\.droppedLegacyIds\.set\(chatId/.test(src))
+  /bot\.droppedLegacyIds\.set\(chatId/.test(srcAll))
 
 // ---- 11. 会话归属工作区（cwd）落盘与继承 --------------------------------------------
 // 背景（2026-11-05 维护者 报障）：bot 的 workspace 改过（P:\Qoder\work → 工作目录）后，桥重建会话
 //   只按当前 cfg.workspace 落，新会话进了另一个 GUI 工作区分组 ⇒ 旧会话在列表里"消失"。
 //   修法＝把生效 cwd 跟条目一起落盘，重建时继承旧条目的 cwd。
 ok('11a persistChats 把会话 cwd 落盘',
-  /cwd: s\.cwd,/.test(src))
+  /cwd: s\.cwd,/.test(srcAll))
 ok('11b createDedicated 与实际落盘共用同一个 cwd 计算（effectiveSessionCwd）',
-  /meta: \{ cwd: effectiveSessionCwd\(bot, cwdOverride\) \}/.test(src))
+  /const cwd = effectiveSessionCwd\(bot, cwdOverride\)/.test(srcAll)
+  && /meta: \{ cwd \}/.test(srcAll))
 ok('11c 旧会话不可恢复腿：用 prevCwd 建会话并把它记进条目',
-  /createDedicated\(bot, sessionId, prevCwd \|\| undefined\)/.test(src)
-  && /cwd: prevCwd \|\| effectiveSessionCwd\(bot\)/.test(src))
+  /createDedicated\(bot, sessionId, prevCwd \|\| undefined\)/.test(srcAll)
+  && /cwd: prevCwd \|\| effectiveSessionCwd\(bot\)/.test(srcAll))
 ok('11d 自愈重建腿：继承 staleCwd（不换工作区分组）',
-  /const staleCwd = stale && stale\.cwd \? String\(stale\.cwd\) : ''/.test(src)
-  && /createDedicated\(bot, sessionId, staleCwd \|\| undefined\)/.test(src)
-  && /cwd: staleCwd \|\| effectiveSessionCwd\(bot\)/.test(src))
+  /const staleCwd = stale && stale\.cwd \? String\(stale\.cwd\) : ''/.test(srcAll)
+  && /createDedicated\(bot, sessionId, staleCwd \|\| undefined\)/.test(srcAll)
+  && /cwd: staleCwd \|\| effectiveSessionCwd\(bot\)/.test(srcAll))
 ok('11e 新会话（无前任）也记下 cwd（供下次重建继承）',
-  /cwd: effectiveSessionCwd\(bot\),\r?\n\s*\}\],?/.test(src))
+  /cwd: effectiveSessionCwd\(bot\),\r?\n\s*\}\],?/.test(srcAll))
 
 console.log('==== selftest-heal-handoff-20261105 结果：PASS ' + pass + ' / FAIL ' + fail + ' ====')
 process.exit(fail === 0 ? 0 : 1)
